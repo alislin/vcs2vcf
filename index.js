@@ -1,84 +1,67 @@
-const fs = require('fs');
-const csv = require('csv-parser');
-const quotedPrintable = require('quoted-printable');
-const iconv = require('iconv-lite');
+const { parseCsv } = require('./parsers/csv-parser');
+const { parseVcf } = require('./parsers/vcf-parser');
+const { findDuplicate } = require('./merger/duplicate-finder');
+const { mergeContacts } = require('./merger/contact-merger');
+const { generateVcf } = require('./generators/vcf-generator');
 
-const inputCsvFile = 'contacts.csv'; // 替换为您的CSV文件路径
-const outputVcfFile = 'contacts.vcf';
+async function main() {
+    const args = process.argv.slice(2);
 
-// 将输入字符串转换为UTF-8并进行quoted-printable编码
-function encodeToQuotedPrintable(input) {
-    if (!input || input === '') {
-        return '';
+    if (args.length < 2) {
+        console.log('用法: node index.js <csv文件> <输出vcf文件> [原vcf文件]');
+        console.log('示例:');
+        console.log('  node index.js contacts.csv output.vcf');
+        console.log('  node index.js contacts.csv output.vcf existing.vcf');
+        process.exit(1);
     }
-    const utf8String = iconv.encode(input, 'utf-8').toString('binary');
-    return quotedPrintable.encode(utf8String);
+
+    const csvPath = args[0];
+    const outputPath = args[1];
+    const existingVcfPath = args[2];
+
+    console.log('正在解析 CSV 文件...');
+    const newContacts = await parseCsv(csvPath);
+    console.log(`CSV 中共有 ${newContacts.length} 个联系人`);
+
+    let mergedContacts = [];
+    let mergedCount = 0;
+    let addedCount = 0;
+
+    if (existingVcfPath) {
+        console.log('正在解析原 VCF 文件...');
+        const existingContacts = parseVcf(existingVcfPath);
+        console.log(`原 VCF 中共有 ${existingContacts.length} 个联系人`);
+
+        mergedContacts = [...existingContacts];
+
+        console.log('正在合并联系人...');
+        for (const newContact of newContacts) {
+            const duplicateIndex = findDuplicate(newContact, mergedContacts);
+
+            if (duplicateIndex !== -1) {
+                mergedContacts[duplicateIndex] = mergeContacts(mergedContacts[duplicateIndex], newContact);
+                mergedCount++;
+            } else {
+                mergedContacts.push(newContact);
+                addedCount++;
+            }
+        }
+    } else {
+        mergedContacts = newContacts;
+        addedCount = newContacts.length;
+    }
+
+    console.log('正在生成 VCF 文件...');
+    generateVcf(mergedContacts, outputPath);
+
+    console.log('\n=== 合并完成 ===');
+    console.log(`合并重复: ${mergedCount} 个`);
+    console.log(`新增联系人: ${addedCount} 个`);
+    console.log(`总计: ${mergedContacts.length} 个`);
+    console.log(`输出文件: ${outputPath}`);
 }
 
-function csvToVcf(csvFilePath, vcfFilePath) {
-    const contacts = [];
-
-    fs.createReadStream(csvFilePath)
-        .pipe(csv())
-        .on('data', (row) => {
-            // console.log(row);
-            
-            contacts.push(row);
-        })
-        .on('end', () => {
-            const vcfData = contacts.map(contact => {
-                const fullName = `${contact['First Name'] || ''} ${contact['Middle Name'] || ''} ${contact['Last Name'] || ''}`.trim();
-                const encodedFullName = fullName ? `FN;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:${encodeToQuotedPrintable(fullName)}` : '';
-                const encodedNickname = contact['Nickname'] ? `NICKNAME;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:${encodeToQuotedPrintable(contact['Nickname'])}` : '';
-                const encodedCompany = contact['Company'] ? `ORG;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:${encodeToQuotedPrintable(contact['Company'])}` : '';
-                const birthday = contact['Birthday'] ? `BDAY:${contact['Birthday'].replace(/-/g, '')}` : ''; // 格式化生日为YYYYMMDD
-
-                const phoneNumbers = [
-                    contact['Home Phone'] && `TEL;TYPE=HOME:${contact['Home Phone']}`,
-                    contact['Home Phone 2'] && `TEL;TYPE=HOME:${contact['Home Phone 2']}`,
-                    contact['Business Phone'] && `TEL;TYPE=WORK:${contact['Business Phone']}`,
-                    contact['Business Phone 2'] && `TEL;TYPE=WORK:${contact['Business Phone 2']}`,
-                    contact['Mobile Phone'] && `TEL;TYPE=CELL:${contact['Mobile Phone']}`,
-                    contact['Car Phone'] && `TEL;TYPE=CAR:${contact['Car Phone']}`,
-                    contact['Other Phone'] && `TEL;TYPE=OTHER:${contact['Other Phone']}`,
-                    contact['Primary Phone'] && `TEL;TYPE=PREF:${contact['Primary Phone']}`,
-                    contact['Pager'] && `TEL;TYPE=PAGER:${contact['Pager']}`,
-                    contact['Business Fax'] && `TEL;TYPE=FAX,WORK:${contact['Business Fax']}`,
-                    contact['Home Fax'] && `TEL;TYPE=FAX,HOME:${contact['Home Fax']}`,
-                    contact['Other Fax'] && `TEL;TYPE=FAX,OTHER:${contact['Other Fax']}`,
-                ].filter(Boolean).join('\n');
-
-                const emails = [
-                    contact['E-mail Address'] && `EMAIL;TYPE=INTERNET:${contact['E-mail Address']}`,
-                    contact['E-mail 2 Address'] && `EMAIL;TYPE=INTERNET:${contact['E-mail 2 Address']}`,
-                    contact['E-mail 3 Address'] && `EMAIL;TYPE=INTERNET:${contact['E-mail 3 Address']}`,
-                ].filter(Boolean).join('\n');
-
-                const notes = contact['Notes'] ? `NOTE;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:${encodeToQuotedPrintable(contact['Notes'])}` : '';
-
-                return `BEGIN:VCARD
-VERSION:2.1
-${encodedFullName}
-N;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:${encodeToQuotedPrintable(contact['Last Name'] || '')};${encodeToQuotedPrintable(contact['First Name'] || '')};${encodeToQuotedPrintable(contact['Middle Name'] || '')};${encodeToQuotedPrintable(contact['Title'] || '')};${encodeToQuotedPrintable(contact['Suffix'] || '')}
-${encodedNickname}
-${phoneNumbers}
-${emails}
-${encodedCompany}
-TITLE:${contact['Job Title'] || ''}
-${birthday}
-${notes}
-END:VCARD`.split('\n').filter(Boolean).join('\n'); // 去掉空行
-            }).join('\n');
-
-            fs.writeFile(vcfFilePath, vcfData, (err) => {
-                if (err) {
-                    console.error('Error writing VCF file:', err);
-                } else {
-                    console.log('VCF file has been saved.');
-                }
-            });
-        });
-}
-
-csvToVcf(inputCsvFile, outputVcfFile);
-
+main().catch(err => {
+    console.error('错误:', err.message);
+    process.exit(1);
+});
