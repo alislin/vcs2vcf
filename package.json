@@ -1,0 +1,17 @@
+{
+  "name": "csv2vcf",
+  "version": "1.0.0",
+  "description": "csv 转换为 vcf 格式",
+  "main": "index.js",
+  "scripts": {
+    "run": "node index.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "csv-parser": "^3.0.0",
+    "iconv-lite": "^0.6.3",
+    "quoted-printable": "^1.0.1"
+  }
+}
